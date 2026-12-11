@@ -1,0 +1,21 @@
+{
+  "name": "vibechat-server",
+  "version": "1.0.0",
+  "description": "",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "express": "^4.22.3",
+    "firebase-admin": "^13.10.0",
+    "ws": "^8.23.2"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "private": true
+}
