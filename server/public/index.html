@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VibeChat – Dashboard</title>
+<style>
+  :root { --bg:#0f1115; --panel:#181b22; --line:#2a2f3a; --text:#e8eaf0; --muted:#8b93a7; --accent:#4f8cff; --ok:#3ecf8e; --err:#ff6b6b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
+  header h1 { font-size:16px; margin:0; flex:1; }
+  .pill { font-size:12px; padding:3px 10px; border-radius:99px; background:#262b36; color:var(--muted); }
+  .pill.ok { color:var(--ok); } .pill.err { color:var(--err); }
+  #chat { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:10px; }
+  .msg { align-self:flex-end; max-width:80%; background:var(--accent); color:#fff; padding:10px 14px; border-radius:14px 14px 4px 14px; }
+  .msg .t { font-size:22px; font-weight:700; letter-spacing:3px; }
+  .msg .p { font-size:12px; opacity:.85; margin-top:2px; }
+  .msg .s { font-size:11px; opacity:.8; margin-top:4px; text-align:right; }
+  .msg.err { background:#4a2228; } .msg.done .s::before { content:'✓✓ '; }
+  .sys { align-self:center; color:var(--muted); font-size:12px; }
+  footer { border-top:1px solid var(--line); background:var(--panel); padding:10px 12px; }
+  .keys { display:flex; gap:6px; margin-bottom:8px; flex-wrap:wrap; }
+  .keys button { width:40px; height:36px; border-radius:8px; border:1px solid var(--line); background:#222733; color:var(--text); font-size:16px; cursor:pointer; }
+  .keys button:hover { border-color:var(--accent); }
+  .row { display:flex; gap:8px; }
+  input { flex:1; padding:12px; font-size:16px; border-radius:10px; border:1px solid var(--line); background:#0f1115; color:var(--text); }
+  button.send { padding:0 20px; border:0; border-radius:10px; background:var(--accent); color:#fff; font-size:16px; cursor:pointer; }
+  button.send:disabled { opacity:.5; cursor:default; }
+  #login { position:fixed; inset:0; background:rgba(0,0,0,.7); display:none; align-items:center; justify-content:center; }
+  #login .box { background:var(--panel); padding:24px; border-radius:14px; width:min(360px,90vw); display:flex; flex-direction:column; gap:12px; }
+  .hint { font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>VibeChat</h1>
+  <span id="devices" class="pill">canal: –</span>
+  <span id="conn" class="pill">deconectat</span>
+</header>
+
+<div id="chat"><div class="sys">Scrie un răspuns (a–h). O literă = răspuns unic, mai multe = răspuns multiplu.</div></div>
+
+<footer>
+  <div class="keys" id="keys"></div>
+  <div class="row">
+    <input id="text" placeholder="ex: c  sau  ac" autocomplete="off" maxlength="30">
+    <button class="send" id="send" disabled>Trimite</button>
+  </div>
+  <div class="hint" id="hint"></div>
+</footer>
+
+<div id="login"><div class="box">
+  <strong>Cheie de acces</strong>
+  <input id="key" type="password" placeholder="ACCESS_KEY">
+  <button class="send" id="loginBtn" style="height:44px">Conectare</button>
+  <div class="hint" id="loginErr"></div>
+</div></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const chat = $('chat'), input = $('text'), sendBtn = $('send');
+const bubbles = new Map();
+let ws, key = localStorage.getItem('vibechat_key') || '', pingTimer, retry = 0;
+
+// Butoane rapide a–h
+'abcdefgh'.split('').forEach(ch => {
+  const b = document.createElement('button'); b.textContent = ch;
+  b.onclick = () => { input.value += ch; input.focus(); }; $('keys').appendChild(b);
+});
+const del = document.createElement('button'); del.textContent = '⌫';
+del.onclick = () => { input.value = input.value.slice(0, -1); input.focus(); }; $('keys').appendChild(del);
+
+function setConn(text, cls) { const c = $('conn'); c.textContent = text; c.className = 'pill ' + (cls || ''); }
+
+function render(m) {
+  let el = bubbles.get(m.id);
+  if (!el) {
+    el = document.createElement('div'); el.className = 'msg';
+    el.innerHTML = '<div class="t"></div><div class="p"></div><div class="s"></div>';
+    chat.appendChild(el); bubbles.set(m.id, el);
+  }
+  el.querySelector('.t').textContent = m.text;
+  el.querySelector('.p').textContent = m.pattern;
+  const time = new Date(m.ts).toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit' });
+  el.querySelector('.s').textContent = `${m.status} · ${time}`;
+  el.classList.toggle('err', m.status.startsWith('eroare'));
+  el.classList.toggle('done', m.status === 'primit');
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function sys(text) { const d = document.createElement('div'); d.className = 'sys'; d.textContent = text; chat.appendChild(d); chat.scrollTop = chat.scrollHeight; }
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  setConn(retry ? 'reconectare…' : 'conectare…');
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', key }));
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'auth') {
+      if (!m.ok) { localStorage.removeItem('vibechat_key'); key = ''; $('loginErr').textContent = 'Cheie greșită.'; showLogin(); return; }
+      retry = 0; setConn('conectat', 'ok'); sendBtn.disabled = false;
+      $('devices').textContent = 'canal: ' + m.topic;
+      $('devices').className = 'pill ' + (m.fcm ? 'ok' : 'err');
+      $('hint').textContent = m.fcm ? '' : '⚠ Firebase nu e configurat pe server (FIREBASE_SERVICE_ACCOUNT).';
+      m.history.forEach(render);
+      clearInterval(pingTimer);
+      pingTimer = setInterval(() => ws.readyState === 1 && ws.send('{"type":"ping"}'), 25000);
+    } else if (m.type === 'message' || m.type === 'update') render(m.message);
+    else if (m.type === 'error') sys('⚠ ' + m.error);
+  };
+  ws.onclose = e => {
+    sendBtn.disabled = true; clearInterval(pingTimer); setConn('deconectat', 'err');
+    if (e.code === 4003) return;
+    retry++; setTimeout(connect, Math.min(1000 * retry, 10000));
+  };
+}
+
+function send() {
+  const t = input.value.trim();
+  if (!t || !ws || ws.readyState !== 1) return;
+  ws.send(JSON.stringify({ type: 'send', text: t }));
+  input.value = ''; input.focus();
+}
+sendBtn.onclick = send;
+input.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+
+function showLogin() { $('login').style.display = 'flex'; $('key').focus(); }
+$('loginBtn').onclick = () => {
+  key = $('key').value; localStorage.setItem('vibechat_key', key);
+  $('login').style.display = 'none'; $('loginErr').textContent = '';
+  if (ws) ws.close(); connect();
+};
+$('key').addEventListener('keydown', e => { if (e.key === 'Enter') $('loginBtn').click(); });
+
+if (key) connect(); else showLogin();
+</script>
+</body>
+</html>
